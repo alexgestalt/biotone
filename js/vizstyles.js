@@ -1,6 +1,6 @@
 // v13 selectable visual styles (Visual mix > STYLE): 'waves' (formerly 'rings', the original page 1 / page 4 visuals),
 // 'cymatics' (sand on a vibrating plate: grains settle on the nodal lines of a Chladni mode set by the
-// carrier and beat; when the frequency moves, the figure dissolves and re-forms) (v14.2: the Water style was removed). Gold only, no text.
+// carrier and beat; when the frequency moves, the figure dissolves and re-forms) and 'water' (v14.8-preview: Faraday-wave water cymatics in a round dish, lit from above). Gold only, no text.
 // Continuity: dt capped at 50 ms, every target eased (second order), phases wrap at 20pi, modes are
 // continuous (non-integer) so the field never switches discontinuously.
 const VS_TAU20 = Math.PI * 20;
@@ -172,7 +172,149 @@ function drawCymatics(cv, w, h, f, dt) {
   }
   g.globalCompositeOperation = 'source-over';
 }
+// --- Water cymatics (v14.8-preview) -----------------------------------------------------------------
+// Top-down view of a small round dish of black water. The look matches real footage (CymaScope /
+// Faraday-wave clips): bright gold/amber light filaments and interference ridges on black — thin
+// luminous lines with wispy veining and lens/teardrop lobes — not dots or solid fills. The pattern
+// fills the circle; the existing gold living ring frames it. Gold only, no text.
+//
+// Mapping (a real dish has one frequency; here the beat is the forming driver and the carrier
+// reshapes the surface; both are live every frame, with no plateaus):
+//   beat     — continuous lobe/arm count (~2-fold rings at low beat, 4-fold mandala around 7.83 Hz,
+//              7–8 pointed stars in the teens, 10–12 teardrop caps at high beat) and the pulse rate
+//              of outward-travelling wavefronts
+//   carrier  — capillary wavenumber / ring and filament density (k ~ f^(2/3)) and the fine tremor
+//   both     — travel speed and how far a wavefront spreads; tiny moves (0.1 Hz beat, 1 Hz carrier)
+//              immediately rotate, breathe and re-phase the filaments
+//   energy   — analyser amplitude raises the tremble; a floor remains so it always shivers
+// The starry sonar motes (same outward-pulsing layer as Waves) are drawn first; black troughs stay
+// transparent so they stay visible. Canvas 2D interferogram, 192–224 cells, iPhone-safe.
+const WAT = { G: 0, img: null, cv: null, ctx: null };
+function watGrid(w, h) {
+  const g = Math.min(w, h) < 420 ? 192 : 224;
+  if (WAT.G === g && WAT.cv) return g;
+  WAT.G = g; WAT.cv = document.createElement('canvas'); WAT.cv.width = WAT.cv.height = g;
+  WAT.ctx = WAT.cv.getContext('2d', { alpha: true });
+  WAT.img = WAT.ctx.createImageData(g, g);
+  return g;
+}
+function vsSonar(g, R, f, d) {
+  if (typeof ensureRingParticles !== 'function') return;
+  ensureRingParticles();
+  stepRingField(d, f.energy || 0, f.bands, f.pulseSpeed, f.pulsePh);
+  const n = RINGP.n, t = RINGP.time || 0;
+  if (!RINGP.sr || RINGP.sr.length !== n) { RINGP.sr = new Float32Array(n); for (let i = 0; i < n; i++) RINGP.sr[i] = 0.08 + 0.9 * RINGP.seed[i]; }
+  const spd = EMIT.spd || 0.12;
+  g.save(); g.globalCompositeOperation = 'lighter';
+  for (let b = 0; b < VIS_BANDS; b++) {
+    g.fillStyle = PAL[palIndex(b * 0.012)];
+    for (let i = b; i < n; i += VIS_BANDS) {
+      if (((i / VIS_BANDS) | 0) % 2) continue;
+      let u = RINGP.sr[i] + d * spd * (0.55 + 0.6 * RINGP.seed[i]);
+      if (u > 0.98) { u = 0.06; RINGP.ang[i] = (RINGP.ang[i] + 2.399963) % TAU; }
+      RINGP.sr[i] = u;
+      let fl = 0;
+      for (let k = 0; k < EMIT.n; k++) if (EMIT.alive[k]) { const dd = Math.abs(EMIT.r[k] - u); if (dd < 0.05) fl = Math.max(fl, 1 - dd / 0.05); }
+      const fade = Math.max(0, Math.min(1, (u - 0.06) / 0.12)) * Math.min(1, (0.98 - u) / 0.15);
+      const br = (0.5 + 0.4 * RINGP.bright[i] + 0.6 * fl) * fade;
+      const ang = RINGP.ang[i] + t * 0.02 * (i & 1 ? 1 : -1);
+      const x = Math.cos(ang) * u * R, y = Math.sin(ang) * u * R, sz = RINGP.sz[i] * (0.85 + 0.5 * fl);
+      g.globalAlpha = 0.14 + 0.32 * br; g.beginPath(); g.arc(x, y, sz * 2.4, 0, TAU); g.fill();
+      g.globalAlpha = 0.45 + 0.8 * br; g.beginPath(); g.arc(x, y, sz * 0.55, 0, TAU); g.fill();
+    }
+  }
+  g.restore();
+}
+function watSamp(P, u) { const i = Math.min(159, u | 0), t = u - i; return P[i] + (P[i + 1] - P[i]) * t; }
+function drawWater(cv, w, h, f, dt) {
+  const g = setupCanvas(cv, w, h);
+  const { S, dt: d, bhz } = vsInputs(f, dt);
+  const bt = S.bt > 0.05 ? S.bt : Math.max(0.5, bhz || 1);
+  const car = Math.max(40, S.car);
+  // Lobe count: ~2 at 2 Hz (wobbling rings), ~4 at 7.83 Hz (gold mandala), ~7–8 in the teens
+  // (star + lens lobes), ~12 at 40 Hz (teardrop / mushroom caps). Continuous, no buckets.
+  const n = 2 + 10 * Math.max(0, Math.min(1, (bt - 1.2) / 38.8));
+  const n0 = Math.max(1, n | 0), n1 = n0 + 1, wn = Math.max(0, Math.min(1, n - n0));
+  // Radial order and filament density from the carrier (capillary k ~ f^(2/3)).
+  const lc = (Math.log(car) - Math.log(60)) / (Math.log(400) - Math.log(60));
+  const s = 3 * Math.max(0, Math.min(1, lc));
+  const s0 = s | 0, s1 = Math.min(3, s0 + 1), ws = s - s0;
+  const k = 5.2 * Math.pow(car / 80, 2 / 3);
+  const dens = 8 + 20 * Math.pow(Math.max(0.4, car / 80), 2 / 3) / 2.9; // denser packed fringes
+  const spd = 0.7 + 1.5 * (k / 16) + 0.55 * Math.min(bt, 12) / 12;
+  const reach = 0.52 + 0.42 * (0.5 * Math.min(1, k / 18) + 0.5 * Math.min(1, bt / 20));
+  const damp = 0.22 + 0.5 * (1 - Math.min(1, k / 18));
+  S.trv = ((S.trv || 0) + d * TAU_VS * spd) % VS_TAU20;
+  S.wph = ((S.wph || 0) + d * TAU_VS * (10 + 12 * Math.min(1, (car - 60) / 400))) % VS_TAU20; // fast shiver
+  S.bph = ((S.bph || 0) + d * TAU_VS * Math.min(Math.max(bt, 0.5), 16)) % VS_TAU20;
+  S.wrot = ((S.wrot || 0) + d * 0.18 * (0.35 + 0.65 * Math.min(bt, 12) / 12)) % VS_TAU20;
+  const rot = S.wrot + 0.05 * Math.sin(TAU_VS * car / 9) + 0.04 * Math.sin(TAU_VS * bt / 0.8);
+  const rsc = 1 + 0.025 * Math.sin(TAU_VS * car / 9 + 0.7) + 0.02 * Math.sin(TAU_VS * bt / 0.8 + 1.1);
+  const tremA = 0.08 + 0.22 * S.en;
+  const pul = 0.82 + 0.18 * Math.cos(S.bph);
+  const capAmt = Math.max(0, Math.min(1, (n - 6) / 5));           // teardrop caps at high n
+  const lensAmt = Math.exp(-((n - 8) * (n - 8)) / 6.25);          // lens lobes around 7–9 fold
+  const ringAmt = 0.55 + 0.9 * Math.max(0, 1 - (n - 2) / 2.4);   // rings dominate at low beat
+  const petalW = Math.max(0, Math.min(1, (n - 2) / 2.4));         // almost no petals at ~2 Hz
+  const mixA = 0.7 * ringAmt + 0.25, mixB = 0.45 + 0.2 * (1 - ringAmt);
+  // Neighbour mode blend (signed fields) so every slider tick morphs the figure.
+  const modes = [];
+  for (const [nn, aw] of [[n0, 1 - wn], [n1, wn]]) if (aw >= 0.01)
+    for (const [ss, bw] of [[s0, 1 - ws], [s1, ws]]) if (aw * bw >= 0.008)
+      modes.push([aw * bw, nn, cymProf(nn, ss), cymProf(0, ss + 1), cymProf(nn, ss + 1)]);
+  const G = watGrid(w, h), D = WAT.img.data, last = G - 1, inv = 2 / last;
+  const flicker = 0.45 * Math.sin(S.wph) + 0.22 * Math.sin(S.wph * 2.7);
+  const kt = k * 2.2;
+  for (let j = 0; j < G; j++) {
+    const y = j * inv - 1;
+    for (let i = 0; i < G; i++) {
+      const x = i * inv - 1, r0 = Math.hypot(x, y), o = (j * G + i) * 4;
+      if (r0 >= 0.999) { D[o] = D[o + 1] = D[o + 2] = D[o + 3] = 0; continue; }
+      const r = r0 / rsc, th = Math.atan2(y, x) + rot, u = Math.min(1, r) * 160;
+      let F = 0;
+      for (const [wg, nn, P1, P0, P2] of modes) {
+        const c = Math.cos(nn * th);
+        F += wg * (petalW * watSamp(P1, u) * c + mixA * watSamp(P0, u) + mixB * petalW * watSamp(P2, u) * c);
+      }
+      const cn = (1 - wn) * Math.cos(n0 * th) + wn * Math.cos(n1 * th);
+      if (capAmt > 0.02) {
+        const env = Math.exp(-((r - 0.82) * (r - 0.82)) / 0.026);
+        F += capAmt * 0.7 * env * Math.pow(Math.abs(cn), 0.5) * Math.cos(k * 0.85 * (r - 0.7));
+      }
+      if (lensAmt > 0.04) {
+        const env = Math.exp(-((r - 0.55) * (r - 0.55)) / 0.05);
+        F += lensAmt * 0.48 * Math.pow(Math.sin(((n0 + wn) * th)), 2) * env;
+      }
+      if (petalW < 0.85) F += (1 - petalW) * 0.35 * Math.exp(-r * r / 0.018) * Math.cos(5 * th);
+      const travel = (Math.sin(k * r - S.trv) * Math.exp(-damp * r) + 0.5 * Math.sin(k * (1.86 - r) + S.trv + 0.7) * Math.exp(-damp * (1.86 - r))) * (0.35 + 0.4 * reach);
+      F += 0.18 * travel + tremA * Math.sin(kt * r - S.wph + 0.5 * cn);
+      // Interferogram: level-sets of F become packed gold filaments (the veined CymaGlyph look).
+      const phase = dens * F * pul + flicker;
+      const ss = Math.sin(phase), s2 = ss * ss;
+      const I = (Math.pow(s2, 8) + 0.16 * Math.pow(s2, 2.4) + 0.14 * Math.exp(-F * F * 30)) * pul;
+      const edge = Math.min(1, (0.999 - r0) * 70);
+      const hi = Math.min(1, I * 1.2);
+      const hi2 = hi * hi;
+      D[o] = Math.min(255, 255 * hi + 0);
+      D[o + 1] = Math.min(255, 175 * hi + 70 * hi2);
+      D[o + 2] = Math.min(255, 22 * hi + 90 * hi2 * hi2);
+      D[o + 3] = Math.min(255, 255 * Math.pow(hi, 0.82) * edge);
+    }
+  }
+  WAT.ctx.putImageData(WAT.img, 0, 0);
+  const R = Math.min(w, h) * 0.5 - 8, Rw = R * 0.96, cx = w / 2, cy = h / 2;
+  g.save(); g.translate(cx, cy);
+  vsSonar(g, Rw, f, d);
+  g.restore();
+  g.save();
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+  g.globalCompositeOperation = 'lighter';
+  g.drawImage(WAT.cv, cx - Rw, cy - Rw, 2 * Rw, 2 * Rw);
+  g.restore();
+  vsFrame(g, w, h, S);
+}
 function drawVizStyle(style, cv, w, h, f, dt) {
   if (style === 'cymatics') { drawCymatics(cv, w, h, f, dt); return true; }
+  if (style === 'water' || style === 'ripple' || style === 'liquid') { drawWater(cv, w, h, f, dt); return true; }
   return false;
 }
