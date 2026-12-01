@@ -191,7 +191,7 @@ function drawCymatics(cv, w, h, f, dt) {
 // transparent so they stay visible. Canvas 2D interferogram, 192–224 cells, iPhone-safe.
 const WAT = { G: 0, img: null, cv: null, ctx: null };
 function watGrid(w, h) {
-  const g = Math.min(w, h) < 420 ? 256 : 288;
+  const g = Math.min(w, h) < 420 ? 384 : 448;
   if (WAT.G === g && WAT.cv) return g;
   WAT.G = g; WAT.cv = document.createElement('canvas'); WAT.cv.width = WAT.cv.height = g;
   WAT.ctx = WAT.cv.getContext('2d', { alpha: true });
@@ -232,14 +232,20 @@ function drawWater(cv, w, h, f, dt) {
   const { S, dt: d, bhz } = vsInputs(f, dt);
   const bt = S.bt > 0.05 ? S.bt : Math.max(0.5, bhz || 1);
   const car = Math.max(40, S.car);
-  // v14.9: CymaGlyph-style standing field — thin gold filaments on black, dense flower core,
-  // teardrop / mushroom-cap lobes at the rim. One angular order (continuous blend), no particles.
+  // v14.10: same rings (low beat) and cap-flower (high beat). Around 4–12 Hz, especially 7.83,
+  // a dense 4-fold gold mandala: packed glassy veins, flower core, rim teardrops — no big oval cells.
   const n = 2 + 10 * Math.max(0, Math.min(1, (bt - 1.2) / 38.8));
   const n0 = Math.max(1, n | 0), n1 = n0 + 1, wn = Math.max(0, Math.min(1, n - n0));
-  const k = 2.2 + 1.6 * Math.pow(car / 80, 2 / 3); // large lobes (low k) so veins can pack inside
-  const dens = 12 + 7 * Math.pow(Math.max(0.4, car / 80), 2 / 3) / 2.9;
+  const k = 2.2 + 1.6 * Math.pow(car / 80, 2 / 3);
+  const dens0 = 12 + 7 * Math.pow(Math.max(0.4, car / 80), 2 / 3) / 2.9;
   const petalW = Math.max(0, Math.min(1, (n - 2) / 2.4));
-  const capAmt = Math.max(0, Math.min(1, (n - 2.6) / 1.8)); // caps appear as lobes come in
+  const capAmt = Math.max(0, Math.min(1, (n - 2.6) / 1.8));
+  // Peaks at 7.83 Hz, on through 4–12 Hz, nearly 0 at Sleep (2 Hz) and Active (20 Hz+).
+  const mW = petalW * Math.exp(-Math.pow((bt - 7.83) / 4.6, 2));
+  // Full mid-band (4–12 Hz) weight for packed radial veins; 0 at Sleep (~2 Hz) and Active (20 Hz+).
+  const _up = Math.max(0, Math.min(1, (bt - 3.0) / 2.0));
+  const _dn = Math.max(0, Math.min(1, (16.5 - bt) / 4.5));
+  const packW = (_up * _up * (3 - 2 * _up)) * (_dn * _dn * (3 - 2 * _dn));
   S.wph = ((S.wph || 0) + d * TAU_VS * (10 + 12 * Math.min(1, (car - 60) / 400))) % VS_TAU20;
   S.bph = ((S.bph || 0) + d * TAU_VS * Math.min(Math.max(bt, 0.5), 16)) % VS_TAU20;
   S.wrot = ((S.wrot || 0) + d * 0.12 * (0.35 + 0.65 * Math.min(bt, 12) / 12)) % VS_TAU20;
@@ -256,25 +262,58 @@ function drawWater(cv, w, h, f, dt) {
       const r = r0 / rsc, th = Math.atan2(y, x) + rot;
       const cn = (1 - wn) * Math.cos(n0 * th) + wn * Math.cos(n1 * th);
       const acn = Math.abs(cn);
-      // Slow, clean standing surface: a few rings + n-fold petals (stronger at the rim).
-      // Level-sets of this field become the packed wood-grain veins inside each large lobe.
+      // Slow standing surface: rings + n-fold petals. Mid-range (mW) adds nested radial orders and a
+      // weaker 2n lace so the 7.83 Hz figure is a packed filigree mandala, not four empty oval cells.
       const rim = r * r;
-      let F = (1 - 0.7 * petalW) * Math.cos(k * r + tremPh)
-            + petalW * Math.cos(k * r + tremPh) * (0.2 + 0.8 * cn)
+      const c2n = Math.cos((n0 + n1) * th); // ~2n, continuous with the n blend
+      // Mid-range: packed rings warped by n-fold (gold mandala), not four empty bowls.
+      const midGate = Math.exp(-((r - 0.48) * (r - 0.48)) / 0.11);
+      const rimTap = Math.max(0, 1 - Math.max(0, (r - 0.70) / 0.28));
+      let F = (1 - 0.7 * petalW + 0.38 * mW) * Math.cos(k * r + tremPh)
+            + petalW * (1 - 0.42 * mW) * Math.cos(k * r + tremPh) * (0.2 + 0.8 * cn)
             + 0.32 * petalW * Math.cos(1.22 * k * r + 0.5 + tremPh * 0.4) * cn * (0.25 + 0.75 * rim);
-      // Dense flower core only — higher k stays inside the centre, so the mid-field does not turn into a maze.
-      const coreEnv = Math.exp(-(r * r) / 0.045);
-      F += (0.45 + 0.7 * petalW) * coreEnv * (Math.cos(2.15 * k * r + tremPh) * (0.35 + 0.65 * cn) + 0.35 * Math.cos(2.8 * k * r));
-      // Rim teardrop / mushroom caps (gill packing comes from the interferogram of F).
-      const capEnv = capAmt * Math.exp(-((r - 0.83) * (r - 0.83)) / 0.016) * Math.pow(acn, 0.4);
-      F += capEnv * 0.55 * Math.cos(k * (r - 0.68) + tremPh);
-      // Interferogram: level-sets of F become glassy packed filaments (the CymaGlyph look).
-      const ss = Math.sin(dens * F + tremPh * 0.45), s2 = ss * ss;
+      // High-k mid terms fade once packW takes over (fine veins come from the radial ramp).
+      const hiK = mW * (1 - 0.85 * packW);
+      F += hiK * 0.55 * Math.cos(1.58 * k * r + 0.35 + tremPh * 0.45) * cn;
+      F += hiK * 0.38 * Math.cos(2.08 * k * r + 0.8) * cn * (0.3 + 0.7 * rim) * midGate;
+      F += hiK * 0.22 * Math.cos(1.18 * k * r + 0.2) * c2n;
+      F += hiK * 0.58 * midGate * Math.cos(2.15 * k * r + 0.6 + tremPh * 0.3);
+      // Mid rounded-square frame and rim teardrop / mushroom caps — slow sculptors of the packed veins.
+      F += (mW + 0.65 * packW) * 0.55 * Math.exp(-((r - 0.52) * (r - 0.52)) / 0.016) * (0.2 + 0.8 * cn);
+      const capEnv = (capAmt + 0.55 * mW + 0.70 * packW) * Math.exp(-((r - 0.83) * (r - 0.83)) / 0.016) * Math.pow(acn, 0.4);
+      F += capEnv * (0.70 * Math.cos(k * (r - 0.68) + tremPh) + 0.22 * Math.cos(1.15 * k * (r - 0.70)));
+      // Density low in the core (resolved flower), packed in the mid disc, tapered at the rim.
+      const densR = dens0
+        * (0.42 + 0.58 * Math.min(1, Math.max(0, (r - 0.04) / 0.18)))
+        * (1 + 0.90 * mW * midGate)
+        * (0.55 + 0.45 * rimTap);
+      // Interferogram. Across 4–12 Hz, packed radial fringes sculpted into a 4-fold mandala
+      // (outward lobes and a rounded-square mid frame). Warp is mostly outward so nodes
+      // never compress into a crease or moiré, and the ramp always advances with r.
+      const nRings = 9 + 4.5 * Math.pow(car / 80, 2 / 3);
+      const out = Math.pow(Math.max(0, cn), 1.15);
+      const capS = Math.exp(-((r - 0.83) * (r - 0.83)) / 0.018) * Math.pow(acn, 0.7);
+      const midS = Math.exp(-((r - 0.52) * (r - 0.52)) / 0.018) * cn;
+      const rr = r * (1 - 0.05 * packW) + packW * (0.18 * out * r + 0.14 * capS + 0.08 * midS);
+      const coreFade = Math.max(0, Math.min(1, (r - 0.13) / 0.12));
+      const phase = (1 - 0.95 * packW) * (densR * F)
+                  + 0.95 * packW * coreFade * (nRings * Math.PI * 2 * rr + 5 * Math.tanh(F))
+                  + tremPh * 0.45;
+      const ss = Math.sin(phase), s2 = ss * ss;
       const fil = Math.pow(s2, 11);
       const glow = 0.22 * Math.pow(s2, 3.2);
       const skel = 0.28 * Math.exp(-F * F * 55);
       const inner = Math.exp(-((r - 0.15) * (r - 0.15)) / 0.00018);
       let I = (fil + glow + skel + 1.05 * inner) * pul;
+      // Dense flower core inside the bright inner circle — resolved rosette, not a high-k interferogram.
+      const coreEnv = Math.exp(-(r * r) / (packW > 0.25 ? 0.040 : (mW > 0.15 ? 0.030 : 0.022)));
+      const coreAmt = Math.max(0, Math.min(1, 0.10 + 0.90 * Math.max(petalW, mW, packW * 0.9)));
+      const nRose = 10 + 8 * Math.max(mW, packW) + 3 * petalW;
+      const rose = Math.pow(Math.abs(Math.cos(nRose * th)), 2.4);
+      const lace = Math.pow(Math.abs(Math.cos(2 * nRose * th)), 5);
+      const ringsC = Math.pow(Math.sin((10 + 6 * Math.max(mW, packW)) * Math.PI * r + tremPh * 0.6), 2);
+      const flower = 0.18 + 0.52 * rose + 0.32 * lace + 0.36 * ringsC + 0.45 * rose * ringsC;
+      I = I * (1 - 0.92 * coreEnv * coreAmt) + flower * coreEnv * coreAmt * pul * 1.22;
       const edge = Math.min(1, (0.999 - r0) * 70);
       const hi = Math.min(1, Math.pow(Math.max(0, I), 1.15));
       const hi2 = hi * hi;
