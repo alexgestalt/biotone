@@ -2,7 +2,7 @@
 // Cache identity is exact string equality (k !== VERSION). Do not parseFloat
 // or otherwise numerically compare versions: parseFloat('14.10') === 14.1,
 // which is less than 14.9 and would skip a needed cache drop.
-const VERSION = 'biotone-web-v14.11';
+const VERSION = 'biotone-web-v14.12';
 const PREFIX = 'biotone-web-'; // other apps on this github.io origin keep their own caches
 const ASSETS = [
   './', './index.html', './styles.css', './manifest.webmanifest',
