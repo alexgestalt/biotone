@@ -1,7 +1,7 @@
 // Shared visual-mix parameters for page 1 (Moods) and page 4 (Resonance). One store, persisted in
 // localStorage, read live by both renderers every frame; a change on either page shows on both.
 const VIZ_DEFAULTS = { layers: 1, spin: 1, circles: 4, cspeed: 1, amb: 'off', ambLevel: 0.4, style: 'waves' };
-const VIZ_STYLES = [['waves', 'Waves'], ['cymatics', 'Cymatic one'], ['water', 'Cymatic two']];
+const VIZ_STYLES = [['waves', 'Waves'], ['cymatics', 'Sand'], ['water', 'Water']];
 const VIZ_RANGES = { layers: [0, 4], spin: [0, 2], circles: [0, 12], cspeed: [0.25, 3], ambLevel: [0, 1] };
 const AMB_TYPES = [['off', 'Off'], ['pink', 'Pink'], ['brown', 'Brown'], ['white', 'White'], ['waterfall', 'Waterfall'],
   ['rain', 'Rain'], ['ocean', 'Ocean'], ['wind', 'Wind'], ['drone', 'Drone'], ['pads', 'Pads']];
