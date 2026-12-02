@@ -111,15 +111,30 @@ function cymStep(T, v) { // [[lo index, hi index, weight of hi]] on a log ladder
   const sm = t * t * (3 - 2 * t); // v14.6: full-range smooth blend, no plateau: every slider move changes the mode weights
   return [T[i][1], T[i + 1][1], sm];
 }
+// v14.14 two-frequency split (Sand only). Beat (Moods: the mood's Hz line, e.g. Delta 2.00 Hz;
+// Resonance: the main Resonance beat readout) drives overall behaviour. Carrier (Moods: "Binaural
+// on N Hz"; Resonance: the CARRIER control, 60–400 Hz) drives grain-level detail.
+// Log-mapped so mid values (≈ 7.83 Hz beat, ≈ 200 Hz carrier) sit near the shared 90 s / 1.0 s centre.
+function cymBeatU(bt) {
+  const x = Math.max(0.5, Math.min(45, bt));
+  return (Math.log(x) - Math.log(0.5)) / (Math.log(45) - Math.log(0.5));
+}
+function cymCarU(car) {
+  const x = Math.max(60, Math.min(400, car));
+  return (Math.log(x) - Math.log(60)) / (Math.log(400) - Math.log(60));
+}
 function drawCymatics(cv, w, h, f, dt) {
   const g = setupCanvas(cv, w, h);
   const { S, dt: d } = vsInputs(f, dt);
   if (!CYM.x || CYM.x.length !== CYM.n) cymInit();
-  // Switch-in (picker or first load with Sand): even flat layer, then gather into the figure (~1.0 s).
-  if (S.sandGen !== VS_SAND_GEN) { S.sandGen = VS_SAND_GEN; S.formT = 0; cymSpreadFlat(); }
-  S.formT = Math.min(1.0, (S.formT == null ? 0 : S.formT) + d);
-  const formE = (function (u) { return u * u * (3 - 2 * u); })(S.formT / 1.0);
   const bt = S.bt > 0.05 ? S.bt : 1;
+  const bu = cymBeatU(bt), cu = cymCarU(S.car);
+  // Beat: gather 1.3 s at the low end of the Resonance beat range → 0.8 s at the high end; ~1.0 s mid.
+  const formDur = 1.3 - 0.5 * bu;
+  // Switch-in (picker or first load with Sand): even flat layer, then gather into the figure.
+  if (S.sandGen !== VS_SAND_GEN) { S.sandGen = VS_SAND_GEN; S.formT = 0; cymSpreadFlat(); }
+  S.formT = Math.min(formDur, (S.formT == null ? 0 : S.formT) + d);
+  const formE = (function (u) { return u * u * (3 - 2 * u); })(S.formT / formDur);
   const [n0, n1, wn] = cymStep(CYM_NB, Math.max(1, Math.min(45, bt)));
   const [s0, s1, ws] = cymStep(CYM_SC, Math.max(60, Math.min(400, S.car)));
   S.bph = ((S.bph || 0) + d * TAU_VS * Math.min(bt, 12)) % VS_TAU20;
@@ -182,7 +197,7 @@ function drawCymatics(cv, w, h, f, dt) {
     if (Gm > 1) { if (rnd() + 0.5 < (0.25 + 0.35 * Math.min(1, Gm - 1)) * mob * fr) { const L = 0.035 * Math.pow(Gm - 1, 0.6), an = (rnd() + 0.5) * TAU_VS; x += L * (Math.cos(an) - 0.6 * gx); y += L * (Math.sin(an) - 0.6 * gy); } } // hop
     else { const c = 0.0025 * Gm * fr; x += rnd() * qj * fr - gx * c; y += rnd() * qj * fr - gy * c; } // quiet band: creep
     // v14.12: while the switch-in gather is running, pull grains downhill into the existing nodal figure.
-    if (formE < 0.999) { const pull = 1.15 * (1 - formE) * d; x -= gx * pull * (0.35 + 0.65 * amp); y -= gy * pull * (0.35 + 0.65 * amp); }
+    if (formE < 0.999) { const pull = (1.15 / formDur) * (1 - formE) * d; x -= gx * pull * (0.35 + 0.65 * amp); y -= gy * pull * (0.35 + 0.65 * amp); }
     const rr = Math.hypot(x, y); if (rr > 0.975) { x *= 0.9 / rr; y *= 0.9 / rr; } // bounces back off the rim
     X[p] = x; Y[p] = y;
   }
@@ -193,31 +208,38 @@ function drawCymatics(cv, w, h, f, dt) {
   g.fillStyle = pg; g.beginPath(); g.arc(cx, cy, R, 0, TAU_VS); g.fill();
   g.globalCompositeOperation = 'lighter'; // piles brighten where grains accumulate
   const sz = Math.max(1.2, R / 150);
-  // Clockwise display rotation (y-down), same angular speed as Water's counter-clockwise drift.
-  const drift = vsDrift(d), ca = Math.cos(drift), sa = Math.sin(drift);
+  // Clockwise spin, beat-scaled around the shared 90 s period (120 s at low beat → 60 s at high).
+  const spinPeriod = 120 - 60 * bu;
+  S.sandSpin = ((S.sandSpin || 0) + d * TAU_VS / spinPeriod) % VS_TAU20;
+  const drift = S.sandSpin, ca = Math.cos(drift), sa = Math.sin(drift);
   const jt = S.t || 0;
   for (let p = 0; p < CYM.n; p++) {
     const amp = Math.sqrt(fld(X[p], Y[p])), sh = 0.82 + 0.36 * (((p * 2654435761 + (S.bph * 40 | 0)) >>> 0) % 997) / 997; // shimmer
     const rp = Math.hypot(X[p], Y[p]), a = sh * Math.max(0.22 + 0.25 * S.scat, 0.95 - amp * 2.4) * (rp > 0.82 ? Math.max(0, 1 - (rp - 0.82) / 0.12) : 1); // fade toward the edge
-    // Stronger edge vibration in a wider band from the ridge inward; occasional grains wander deeper in.
-    const jEdge = Math.max(0, 1 - Math.abs(amp - 0.16) / 0.34);
-    const deep = ((p * 1103515245) >>> 0) % 9 === 0 ? 1.7 : 1;
-    const j = 0.018 * jEdge * (0.7 + 0.3 * S.en) * deep;
+    // Carrier drives grain-level detail: vibration intensity/depth, wander distance/rate, line thickness.
+    const jWid = 0.26 + 0.16 * cu;
+    const jEdge = Math.max(0, 1 - Math.abs(amp - 0.16) / jWid);
+    const deep = ((p * 1103515245) >>> 0) % 9 === 0 ? (1.4 + 0.5 * cu) : 1;
+    const j = (0.012 + 0.014 * cu) * jEdge * (0.7 + 0.3 * S.en) * deep;
     const jx = j * Math.sin(jt * 23 + p * 2.399963), jy = j * Math.cos(jt * 19 + p * 1.324718);
-    // Occasional inward lean (toward the node) so some grains travel a little deeper into the pile.
     const gx = CYM.pgx[p], gy = CYM.pgy[p];
-    const inn = deep > 1 ? 0.007 * jEdge * Math.max(0, Math.sin(jt * 11 + p * 0.73)) : 0;
-    // A small, continuously cycling fraction eases a short way off the edge (along +grad) and back.
+    const inn = deep > 1 ? (0.005 + 0.006 * cu) * jEdge * Math.max(0, Math.sin(jt * 11 + p * 0.73)) : 0;
+    // A small, continuously cycling fraction eases a short way off the edge and back (carrier: how far / how often).
     // Held off during the switch-in gather so the form stays readable.
     let ox = jx - gx * inn, oy = jy - gy * inn;
-    if (formE > 0.85 && ((p * 2654435761) >>> 0) % 100 < 16) {
-      const cyc = 0.5 + 0.5 * Math.sin(jt * 1.15 + p * 2.399963);
+    const wanderPct = (8 + 16 * cu) | 0;
+    if (formE > 0.85 && ((p * 2654435761) >>> 0) % 100 < wanderPct) {
+      const cyc = 0.5 + 0.5 * Math.sin(jt * (0.9 + 0.6 * cu) + p * 2.399963);
       const we = cyc * cyc * (3 - 2 * cyc);
-      ox += gx * 0.024 * we; oy += gy * 0.024 * we;
+      const wDist = 0.016 + 0.018 * cu;
+      ox += gx * wDist * we; oy += gy * wDist * we;
     }
     const xr = (X[p] + ox) * ca - (Y[p] + oy) * sa, yr = (X[p] + ox) * sa + (Y[p] + oy) * ca;
+    // Thickness variation along the ridge, more frequent and deeper as the carrier rises.
+    const thick = 1 + (0.10 + 0.22 * cu) * Math.sin((3 + 8 * cu) * Math.atan2(Y[p], X[p]) + jt * (0.35 + 0.7 * cu));
+    const szG = sz * Math.max(0.72, Math.min(1.38, thick));
     g.fillStyle = `rgba(255,${(190 + a * 40) | 0},${(31 + a * 60) | 0},${a.toFixed(3)})`;
-    g.fillRect(cx + xr * R - sz / 2, cy + yr * R - sz / 2, sz, sz);
+    g.fillRect(cx + xr * R - szG / 2, cy + yr * R - szG / 2, szG, szG);
   }
   g.globalCompositeOperation = 'source-over';
 }
