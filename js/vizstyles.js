@@ -27,6 +27,27 @@ function vsInputs(f, dt) {
   return { S, dt, bhz, sp };
 }
 const TAU_VS = Math.PI * 2;
+// v14.12: shared very-slow spin. Water turns counter-clockwise, sand clockwise, same speed.
+// One revolution every 90 s. Advanced once per animation frame even if both pages draw.
+const VS_DRIFT_PERIOD = 90;
+const VS_DRIFT = TAU_VS / VS_DRIFT_PERIOD;
+let VS_DRIFT_PH = 0, VS_DRIFT_TICK = -1, VS_LAST_STYLE = null, VS_SAND_GEN = 0;
+function vsDrift(dt) {
+  const tick = (typeof performance !== 'undefined') ? performance.now() : VS_DRIFT_TICK + 1;
+  if (tick !== VS_DRIFT_TICK) {
+    VS_DRIFT_PH = (VS_DRIFT_PH + Math.min(0.05, Math.max(0, dt || 0)) * VS_DRIFT) % VS_TAU20;
+    VS_DRIFT_TICK = tick;
+  }
+  return VS_DRIFT_PH;
+}
+function cymSpreadFlat() {
+  if (!CYM.x) cymInit();
+  let s = 13; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < CYM.n; i++) {
+    const r = Math.sqrt(rnd()) * 0.96, a = rnd() * TAU_VS;
+    CYM.x[i] = r * Math.cos(a); CYM.y[i] = r * Math.sin(a);
+  }
+}
 // v14.1: the Waves frame (same radius, centre and gold living edge as drawLivingRing), used by Cymatics.
 function vsFrame(g, w, h, S) {
   const R = Math.min(w, h) * 0.5 - 8;
@@ -93,6 +114,10 @@ function drawCymatics(cv, w, h, f, dt) {
   const g = setupCanvas(cv, w, h);
   const { S, dt: d } = vsInputs(f, dt);
   if (!CYM.x) cymInit();
+  // Switch-in (picker or first load with Sand): even flat layer, then gather into the figure.
+  if (S.sandGen !== VS_SAND_GEN) { S.sandGen = VS_SAND_GEN; S.formT = 0; cymSpreadFlat(); }
+  S.formT = Math.min(0.5, (S.formT == null ? 0 : S.formT) + d);
+  const formE = (function (u) { return u * u * (3 - 2 * u); })(S.formT / 0.5);
   const bt = S.bt > 0.05 ? S.bt : 1;
   const [n0, n1, wn] = cymStep(CYM_NB, Math.max(1, Math.min(45, bt)));
   const [s0, s1, ws] = cymStep(CYM_SC, Math.max(60, Math.min(400, S.car)));
@@ -141,7 +166,7 @@ function drawCymatics(cv, w, h, f, dt) {
   vsEase(S, 'stir', Math.min(1, dlv * 400), d, dlv > 1e-4 ? 0.04 : 0.7); // any micro move: sand near lines streams and shimmers
   vsEase(S, 'scat', Math.min(1, Math.max(0, (vel - 0.6) / 2.5)), d, vel > 0.6 ? 0.05 : 0.5);
   const pul = bt < 12 ? 0.8 + 0.2 * Math.cos(S.bph) : 1;
-  const Gk = 9 * (0.2 + 0.8 * S.res) * (0.75 + 0.5 * S.en) * pul, fr = Math.min(1, d * 30);
+  const Gk = 9 * (0.2 + 0.8 * S.res) * (0.75 + 0.5 * S.en) * pul * (1 + 0.85 * (1 - formE)), fr = Math.min(1, d * 30);
   let seed = (S.seed || 1) | 0; const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) - 0.5;
   const X = CYM.x, Y = CYM.y;
   // v14.7 settling clock (real footage: a figure streams in over ~1-2 s, lines keep tightening, a few stragglers linger)
@@ -154,6 +179,8 @@ function drawCymatics(cv, w, h, f, dt) {
     const mob = p % 9 === 0 ? 0.3 : 1; // stragglers: some grains are slow to leave the antinodes
     if (Gm > 1) { if (rnd() + 0.5 < (0.25 + 0.35 * Math.min(1, Gm - 1)) * mob * fr) { const L = 0.035 * Math.pow(Gm - 1, 0.6), an = (rnd() + 0.5) * TAU_VS; x += L * (Math.cos(an) - 0.6 * gx); y += L * (Math.sin(an) - 0.6 * gy); } } // hop
     else { const c = 0.0025 * Gm * fr; x += rnd() * qj * fr - gx * c; y += rnd() * qj * fr - gy * c; } // quiet band: creep
+    // v14.12: while the switch-in gather is running, pull grains downhill into the existing nodal figure.
+    if (formE < 0.999) { const pull = 2.2 * (1 - formE) * d; x -= gx * pull * (0.35 + 0.65 * amp); y -= gy * pull * (0.35 + 0.65 * amp); }
     const rr = Math.hypot(x, y); if (rr > 0.975) { x *= 0.9 / rr; y *= 0.9 / rr; } // bounces back off the rim
     X[p] = x; Y[p] = y;
   }
@@ -164,11 +191,19 @@ function drawCymatics(cv, w, h, f, dt) {
   g.fillStyle = pg; g.beginPath(); g.arc(cx, cy, R, 0, TAU_VS); g.fill();
   g.globalCompositeOperation = 'lighter'; // piles brighten where grains accumulate
   const sz = Math.max(1.2, R / 150);
+  // Clockwise display rotation (y-down), same angular speed as Water's counter-clockwise drift.
+  const drift = vsDrift(d), ca = Math.cos(drift), sa = Math.sin(drift);
+  const jt = S.t || 0;
   for (let p = 0; p < CYM.n; p++) {
     const amp = Math.sqrt(fld(X[p], Y[p])), sh = 0.82 + 0.36 * (((p * 2654435761 + (S.bph * 40 | 0)) >>> 0) % 997) / 997; // shimmer
     const rp = Math.hypot(X[p], Y[p]), a = sh * Math.max(0.22 + 0.25 * S.scat, 0.95 - amp * 2.4) * (rp > 0.82 ? Math.max(0, 1 - (rp - 0.82) / 0.12) : 1); // fade toward the edge
+    // Subtle vibration on the ridge perimeter; the interior of each pile stays steadier.
+    const jEdge = Math.max(0, 1 - Math.abs(amp - 0.18) / 0.20);
+    const j = 0.010 * jEdge * (0.7 + 0.3 * S.en);
+    const jx = j * Math.sin(jt * 23 + p * 2.399963), jy = j * Math.cos(jt * 19 + p * 1.324718);
+    const xr = (X[p] + jx) * ca - (Y[p] + jy) * sa, yr = (X[p] + jx) * sa + (Y[p] + jy) * ca;
     g.fillStyle = `rgba(255,${(190 + a * 40) | 0},${(31 + a * 60) | 0},${a.toFixed(3)})`;
-    g.fillRect(cx + X[p] * R - sz / 2, cy + Y[p] * R - sz / 2, sz, sz);
+    g.fillRect(cx + xr * R - sz / 2, cy + yr * R - sz / 2, sz, sz);
   }
   g.globalCompositeOperation = 'source-over';
 }
@@ -249,17 +284,26 @@ function drawWater(cv, w, h, f, dt) {
   S.wph = ((S.wph || 0) + d * TAU_VS * (10 + 12 * Math.min(1, (car - 60) / 400))) % VS_TAU20;
   S.bph = ((S.bph || 0) + d * TAU_VS * Math.min(Math.max(bt, 0.5), 16)) % VS_TAU20;
   S.wrot = ((S.wrot || 0) + d * 0.12 * (0.35 + 0.65 * Math.min(bt, 12) / 12)) % VS_TAU20;
-  const rot = S.wrot + 0.035 * Math.sin(TAU_VS * car / 9) + 0.025 * Math.sin(TAU_VS * bt / 0.8);
+  // v14.12 living surface clocks: slow domain warp, faster travelling ripples, sliding glints.
+  S.flow = ((S.flow || 0) + d * 0.45) % VS_TAU20;
+  S.rip = ((S.rip || 0) + d * (2.4 + 1.2 * Math.min(1, car / 400))) % VS_TAU20;
+  S.slide = ((S.slide || 0) + d * 1.15) % VS_TAU20;
+  const drift = vsDrift(d);
+  const rot = S.wrot + 0.035 * Math.sin(TAU_VS * car / 9) + 0.025 * Math.sin(TAU_VS * bt / 0.8) + drift;
   const rsc = 1 + 0.018 * Math.sin(TAU_VS * car / 9 + 0.7) + 0.012 * Math.sin(TAU_VS * bt / 0.8 + 1.1);
   const tremPh = (0.10 + 0.16 * S.en) * Math.sin(S.wph) + 0.06 * Math.sin(S.wph * 2.5) + 0.025 * Math.sin(TAU_VS * car / 9);
   const pul = 0.90 + 0.10 * Math.cos(S.bph);
+  const flow = S.flow, ripPh = S.rip, slide = S.slide;
   const G = watGrid(w, h), D = WAT.img.data, inv = 2 / (G - 1);
   for (let j = 0; j < G; j++) {
     const y = j * inv - 1;
     for (let i = 0; i < G; i++) {
       const x = i * inv - 1, r0 = Math.hypot(x, y), o = (j * G + i) * 4;
       if (r0 >= 0.999) { D[o] = D[o + 1] = D[o + 2] = D[o + 3] = 0; continue; }
-      const r = r0 / rsc, th = Math.atan2(y, x) + rot;
+      // Slow large-scale domain warp (the dish stays circular; only the surface is displaced).
+      const xw = x + 0.028 * Math.sin(2.05 * y + flow) + 0.016 * Math.sin(3.15 * x + flow * 0.61 + 1.2);
+      const yw = y + 0.028 * Math.cos(1.72 * x + flow * 0.83) + 0.016 * Math.cos(2.55 * y - flow * 0.47);
+      const r = Math.hypot(xw, yw) / rsc, th = Math.atan2(yw, xw) + rot;
       const cn = (1 - wn) * Math.cos(n0 * th) + wn * Math.cos(n1 * th);
       const acn = Math.abs(cn);
       // Slow standing surface: rings + n-fold petals. Mid-range (mW) adds nested radial orders and a
@@ -298,7 +342,11 @@ function drawWater(cv, w, h, f, dt) {
       const coreFade = Math.max(0, Math.min(1, (r - 0.13) / 0.12));
       const phase = (1 - 0.95 * packW) * (densR * F)
                   + 0.95 * packW * coreFade * (nRings * Math.PI * 2 * rr + 5 * Math.tanh(F))
-                  + tremPh * 0.45;
+                  + tremPh * 0.45
+                  // Faster travelling ripples and a slower along-ridge flow (flat surface only).
+                  + 0.50 * Math.sin(7.5 * r - ripPh * 2.0)
+                  + 0.26 * Math.sin(13.0 * r - ripPh * 3.1 + 0.7 * cn)
+                  + 0.28 * Math.sin(slide + 2.6 * r + 0.9 * th);
       const ss = Math.sin(phase), s2 = ss * ss;
       const fil = Math.pow(s2, 11);
       const glow = 0.22 * Math.pow(s2, 3.2);
@@ -314,6 +362,8 @@ function drawWater(cv, w, h, f, dt) {
       const ringsC = Math.pow(Math.sin((10 + 6 * Math.max(mW, packW)) * Math.PI * r + tremPh * 0.6), 2);
       const flower = 0.18 + 0.52 * rose + 0.32 * lace + 0.36 * ringsC + 0.45 * rose * ringsC;
       I = I * (1 - 0.92 * coreEnv * coreAmt) + flower * coreEnv * coreAmt * pul * 1.22;
+      // Glints that slide along existing ridges (not particles): a travelling highlight on the filaments.
+      I += 0.50 * pul * fil * Math.pow(Math.max(0, Math.sin(2.0 * r - slide * 1.6 + th * 1.2 + ripPh * 0.3)), 10);
       const edge = Math.min(1, (0.999 - r0) * 70);
       const hi = Math.min(1, Math.pow(Math.max(0, I), 1.15));
       const hi2 = hi * hi;
@@ -336,6 +386,10 @@ function drawWater(cv, w, h, f, dt) {
   vsFrame(g, w, h, S);
 }
 function drawVizStyle(style, cv, w, h, f, dt) {
+  if (style !== VS_LAST_STYLE) {
+    if (style === 'cymatics') VS_SAND_GEN++;
+    VS_LAST_STYLE = style;
+  }
   if (style === 'cymatics') { drawCymatics(cv, w, h, f, dt); return true; }
   if (style === 'water' || style === 'ripple' || style === 'liquid') { drawWater(cv, w, h, f, dt); return true; }
   return false;
