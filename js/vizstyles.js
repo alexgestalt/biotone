@@ -65,7 +65,7 @@ function vsFrame(g, w, h, S) {
 // against each other at the beat rate (faded out above ~12 Hz, where the eye would only see the average).
 // Grains are kicked in proportion to the local amplitude, so they random-walk off antinodes and pile up on
 // the nodal lines; plus a small drift down the energy gradient.
-const CYM = { n: 12000, x: null, y: null, G: 112, I: null, gx: null, gy: null, ang: null, rad: null, w1: null, w2: null };
+const CYM = { n: 18000, x: null, y: null, G: 112, I: null, gx: null, gy: null, ang: null, rad: null, w1: null, w2: null };
 const CYM_Q = 80; // modal quality factor of a sanded aluminium plate (order of magnitude)
 function cymGain(f, fm) { const r = f / fm; return 1 / Math.sqrt((1 - r * r) * (1 - r * r) + (r / CYM_Q) * (r / CYM_Q)); }
 function cymProfile(m, r) { const P = m[3], u = Math.min(1, r) * (P.length - 1), i = Math.min(P.length - 2, u | 0), t = u - i; return P[i] + (P[i + 1] - P[i]) * t; }
@@ -75,6 +75,7 @@ function cymInit() {
   CYM.ang = new Float32Array(N); CYM.rad = new Float32Array(N); CYM.w1 = new Float32Array(N); CYM.w2 = new Float32Array(N);
   for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { const x = i / (G - 1) * 2 - 1, y = j / (G - 1) * 2 - 1, k = j * G + i; CYM.rad[k] = Math.hypot(x, y); CYM.ang[k] = Math.atan2(y, x); }
   CYM.x = new Float32Array(CYM.n); CYM.y = new Float32Array(CYM.n);
+  CYM.pgx = new Float32Array(CYM.n); CYM.pgy = new Float32Array(CYM.n);
   let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
   for (let i = 0; i < CYM.n; i += 4) { const r = Math.sqrt(rnd()) * 0.97, a = rnd() * TAU_VS, x = r * Math.cos(a), y = r * Math.sin(a); // mirrored in 4 (symmetric start)
     CYM.x[i] = x; CYM.y[i] = y; CYM.x[i + 1] = -x; CYM.y[i + 1] = y; CYM.x[i + 2] = x; CYM.y[i + 2] = -y; CYM.x[i + 3] = -x; CYM.y[i + 3] = -y; }
@@ -113,11 +114,11 @@ function cymStep(T, v) { // [[lo index, hi index, weight of hi]] on a log ladder
 function drawCymatics(cv, w, h, f, dt) {
   const g = setupCanvas(cv, w, h);
   const { S, dt: d } = vsInputs(f, dt);
-  if (!CYM.x) cymInit();
-  // Switch-in (picker or first load with Sand): even flat layer, then gather into the figure.
+  if (!CYM.x || CYM.x.length !== CYM.n) cymInit();
+  // Switch-in (picker or first load with Sand): even flat layer, then gather into the figure (~1.0 s).
   if (S.sandGen !== VS_SAND_GEN) { S.sandGen = VS_SAND_GEN; S.formT = 0; cymSpreadFlat(); }
-  S.formT = Math.min(0.5, (S.formT == null ? 0 : S.formT) + d);
-  const formE = (function (u) { return u * u * (3 - 2 * u); })(S.formT / 0.5);
+  S.formT = Math.min(1.0, (S.formT == null ? 0 : S.formT) + d);
+  const formE = (function (u) { return u * u * (3 - 2 * u); })(S.formT / 1.0);
   const bt = S.bt > 0.05 ? S.bt : 1;
   const [n0, n1, wn] = cymStep(CYM_NB, Math.max(1, Math.min(45, bt)));
   const [s0, s1, ws] = cymStep(CYM_SC, Math.max(60, Math.min(400, S.car)));
@@ -176,11 +177,12 @@ function drawCymatics(cv, w, h, f, dt) {
     let x = X[p], y = Y[p];
     const I0 = fld(x, y), amp = Math.sqrt(I0), Gm = amp * Gk * (1 + 0.5 * S.stir) + 0.5 * S.stir + 2.2 * S.scat + 0.6 * (1 - S.res); // off-resonance / fast move: whole plate jitters
     let gx = (Math.sqrt(fld(x + E, y)) - amp) / E, gy = (Math.sqrt(fld(x, y + E)) - amp) / E; const gm = Math.hypot(gx, gy) || 1; gx /= gm; gy /= gm;
+    CYM.pgx[p] = gx; CYM.pgy[p] = gy;
     const mob = p % 9 === 0 ? 0.3 : 1; // stragglers: some grains are slow to leave the antinodes
     if (Gm > 1) { if (rnd() + 0.5 < (0.25 + 0.35 * Math.min(1, Gm - 1)) * mob * fr) { const L = 0.035 * Math.pow(Gm - 1, 0.6), an = (rnd() + 0.5) * TAU_VS; x += L * (Math.cos(an) - 0.6 * gx); y += L * (Math.sin(an) - 0.6 * gy); } } // hop
     else { const c = 0.0025 * Gm * fr; x += rnd() * qj * fr - gx * c; y += rnd() * qj * fr - gy * c; } // quiet band: creep
     // v14.12: while the switch-in gather is running, pull grains downhill into the existing nodal figure.
-    if (formE < 0.999) { const pull = 2.2 * (1 - formE) * d; x -= gx * pull * (0.35 + 0.65 * amp); y -= gy * pull * (0.35 + 0.65 * amp); }
+    if (formE < 0.999) { const pull = 1.15 * (1 - formE) * d; x -= gx * pull * (0.35 + 0.65 * amp); y -= gy * pull * (0.35 + 0.65 * amp); }
     const rr = Math.hypot(x, y); if (rr > 0.975) { x *= 0.9 / rr; y *= 0.9 / rr; } // bounces back off the rim
     X[p] = x; Y[p] = y;
   }
@@ -197,11 +199,23 @@ function drawCymatics(cv, w, h, f, dt) {
   for (let p = 0; p < CYM.n; p++) {
     const amp = Math.sqrt(fld(X[p], Y[p])), sh = 0.82 + 0.36 * (((p * 2654435761 + (S.bph * 40 | 0)) >>> 0) % 997) / 997; // shimmer
     const rp = Math.hypot(X[p], Y[p]), a = sh * Math.max(0.22 + 0.25 * S.scat, 0.95 - amp * 2.4) * (rp > 0.82 ? Math.max(0, 1 - (rp - 0.82) / 0.12) : 1); // fade toward the edge
-    // Subtle vibration on the ridge perimeter; the interior of each pile stays steadier.
-    const jEdge = Math.max(0, 1 - Math.abs(amp - 0.18) / 0.20);
-    const j = 0.010 * jEdge * (0.7 + 0.3 * S.en);
+    // Stronger edge vibration in a wider band from the ridge inward; occasional grains wander deeper in.
+    const jEdge = Math.max(0, 1 - Math.abs(amp - 0.16) / 0.34);
+    const deep = ((p * 1103515245) >>> 0) % 9 === 0 ? 1.7 : 1;
+    const j = 0.018 * jEdge * (0.7 + 0.3 * S.en) * deep;
     const jx = j * Math.sin(jt * 23 + p * 2.399963), jy = j * Math.cos(jt * 19 + p * 1.324718);
-    const xr = (X[p] + jx) * ca - (Y[p] + jy) * sa, yr = (X[p] + jx) * sa + (Y[p] + jy) * ca;
+    // Occasional inward lean (toward the node) so some grains travel a little deeper into the pile.
+    const gx = CYM.pgx[p], gy = CYM.pgy[p];
+    const inn = deep > 1 ? 0.007 * jEdge * Math.max(0, Math.sin(jt * 11 + p * 0.73)) : 0;
+    // A small, continuously cycling fraction eases a short way off the edge (along +grad) and back.
+    // Held off during the switch-in gather so the form stays readable.
+    let ox = jx - gx * inn, oy = jy - gy * inn;
+    if (formE > 0.85 && ((p * 2654435761) >>> 0) % 100 < 16) {
+      const cyc = 0.5 + 0.5 * Math.sin(jt * 1.15 + p * 2.399963);
+      const we = cyc * cyc * (3 - 2 * cyc);
+      ox += gx * 0.024 * we; oy += gy * 0.024 * we;
+    }
+    const xr = (X[p] + ox) * ca - (Y[p] + oy) * sa, yr = (X[p] + ox) * sa + (Y[p] + oy) * ca;
     g.fillStyle = `rgba(255,${(190 + a * 40) | 0},${(31 + a * 60) | 0},${a.toFixed(3)})`;
     g.fillRect(cx + xr * R - sz / 2, cy + yr * R - sz / 2, sz, sz);
   }
